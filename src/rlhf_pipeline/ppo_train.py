@@ -19,9 +19,10 @@ import torch
 import torch.nn.functional as F
 from datasets import load_from_disk
 from tqdm import tqdm
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoTokenizer
 
 from .config import GlobalConfig
+from .model_loading import load_causal_lm
 from .models_rm import CausalScalarRewardModel
 from .paths import data_dir, ppo_dir, rm_dir, sft_dir, ensure_dirs
 from .rm_temperature import load_rm_temperature
@@ -93,11 +94,12 @@ def run_ppo(cfg: GlobalConfig) -> Path:
     tok = AutoTokenizer.from_pretrained(sft_p, use_fast=True)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
-    pol = AutoModelForCausalLM.from_pretrained(
+    pol = load_causal_lm(
         sft_p,
+        peft_is_trainable=True,
         torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
     ).to(device)
-    ref = AutoModelForCausalLM.from_pretrained(
+    ref = load_causal_lm(
         sft_p,
         torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
     ).to(device)

@@ -90,7 +90,10 @@ def run_rm(cfg: GlobalConfig) -> Path:
     print(f"RM backbone: {load_path}")
     dtype = torch.float16 if cfg.rm.fp16 and torch.cuda.is_available() else torch.float32
     model = CausalScalarRewardModel(
-        load_path, dropout=cfg.model.reward_dropout_for_mc, torch_dtype=dtype if load_path == cfg.model.base_model else None
+        load_path,
+        dropout=cfg.model.reward_dropout_for_mc,
+        torch_dtype=dtype if load_path == cfg.model.base_model else None,
+        peft_is_trainable=True,
     )
     if load_path != cfg.model.base_model and torch.cuda.is_available() and cfg.rm.fp16:
         model = model.half()

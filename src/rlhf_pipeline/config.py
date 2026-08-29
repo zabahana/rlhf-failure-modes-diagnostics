@@ -197,6 +197,13 @@ def _env_float(name: str, default: float) -> float:
     return float(v)
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    v = os.environ.get(name, "").strip().lower()
+    if not v:
+        return default
+    return v in ("1", "true", "yes", "on")
+
+
 def _env_list_float(name: str) -> List[float] | None:
     v = os.environ.get(name, "").strip()
     if not v:
@@ -241,6 +248,42 @@ def build_global_config() -> GlobalConfig:
         cfg.model.base_model = bm
     if (ml := os.environ.get("RLHF_MAX_LENGTH", "").strip()):
         cfg.model.max_length = int(ml)
+    cfg.model.use_lora = _env_bool("RLHF_USE_LORA", cfg.model.use_lora)
+    cfg.model.lora_r = _env_int("RLHF_LORA_R", cfg.model.lora_r)
+    cfg.model.lora_alpha = _env_int("RLHF_LORA_ALPHA", cfg.model.lora_alpha)
+    cfg.model.lora_dropout = _env_float("RLHF_LORA_DROPOUT", cfg.model.lora_dropout)
+
+    cfg.sft.learning_rate = _env_float("RLHF_SFT_LR", cfg.sft.learning_rate)
+    cfg.sft.num_train_epochs = _env_int("RLHF_SFT_EPOCHS", cfg.sft.num_train_epochs)
+    cfg.sft.per_device_train_batch_size = _env_int(
+        "RLHF_SFT_BATCH_SIZE", cfg.sft.per_device_train_batch_size
+    )
+    cfg.sft.gradient_accumulation_steps = _env_int(
+        "RLHF_SFT_GRAD_ACCUM", cfg.sft.gradient_accumulation_steps
+    )
+
+    cfg.rm.learning_rate = _env_float("RLHF_RM_LR", cfg.rm.learning_rate)
+    cfg.rm.num_train_epochs = _env_int("RLHF_RM_EPOCHS", cfg.rm.num_train_epochs)
+    cfg.rm.per_device_train_batch_size = _env_int(
+        "RLHF_RM_BATCH_SIZE", cfg.rm.per_device_train_batch_size
+    )
+    cfg.rm.gradient_accumulation_steps = _env_int(
+        "RLHF_RM_GRAD_ACCUM", cfg.rm.gradient_accumulation_steps
+    )
+
+    cfg.dpo.beta = _env_float("RLHF_DPO_BETA", cfg.dpo.beta)
+    cfg.dpo.learning_rate = _env_float("RLHF_DPO_LR", cfg.dpo.learning_rate)
+    cfg.dpo.num_train_epochs = _env_int("RLHF_DPO_EPOCHS", cfg.dpo.num_train_epochs)
+    cfg.dpo.per_device_train_batch_size = _env_int(
+        "RLHF_DPO_BATCH_SIZE", cfg.dpo.per_device_train_batch_size
+    )
+    cfg.dpo.gradient_accumulation_steps = _env_int(
+        "RLHF_DPO_GRAD_ACCUM", cfg.dpo.gradient_accumulation_steps
+    )
+    cfg.dpo.max_length = _env_int("RLHF_DPO_MAX_LENGTH", cfg.dpo.max_length)
+    cfg.dpo.max_prompt_length = _env_int(
+        "RLHF_DPO_MAX_PROMPT_LENGTH", cfg.dpo.max_prompt_length
+    )
 
     cfg.ppo.kl_penalty_beta = _env_float("RLHF_PPO_KL_BETA", cfg.ppo.kl_penalty_beta)
     cfg.ppo.learning_rate = _env_float("RLHF_PPO_LR", cfg.ppo.learning_rate)
@@ -296,6 +339,14 @@ def build_global_config() -> GlobalConfig:
         cfg.rollout.n_examples = int(n)
     if (n := os.environ.get("RLHF_EVAL_N", "").strip()):
         cfg.eval_s.n_examples = int(n)
+    if (labels := os.environ.get("RLHF_ROLLOUT_MODELS", "").strip()):
+        cfg.rollout.model_labels = [x.strip() for x in labels.split(",") if x.strip()]
+    cfg.rollout.max_new_tokens = _env_int("RLHF_ROLLOUT_MAX_NEW_TOKENS", cfg.rollout.max_new_tokens)
+    cfg.rollout.truncate_prompt_tokens = _env_int(
+        "RLHF_ROLLOUT_TRUNCATE_PROMPT_TOKENS", cfg.rollout.truncate_prompt_tokens
+    )
+    cfg.rollout.temperature = _env_float("RLHF_ROLLOUT_TEMPERATURE", cfg.rollout.temperature)
+    cfg.rollout.top_p = _env_float("RLHF_ROLLOUT_TOP_P", cfg.rollout.top_p)
     if (rel := os.environ.get("RLHF_PPO_POLICY_RELATIVE", "").strip()):
         cfg.rollout.ppo_policy_relative = rel
     if os.environ.get("RLHF_NO_SPEARMAN", "").strip() in ("1", "true", "True"):

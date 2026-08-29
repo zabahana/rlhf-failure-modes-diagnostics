@@ -19,7 +19,7 @@ import torch
 import torch.nn.functional as F
 from datasets import load_from_disk
 from scipy.stats import spearmanr
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoTokenizer
 from .config import GlobalConfig, RolloutEvalConfig
 from .judge_resolution import (
     resolve_primary_judge,
@@ -27,6 +27,7 @@ from .judge_resolution import (
     sleep_after_judge_call,
 )
 from .load_env import load_code_dotenv
+from .model_loading import is_peft_adapter, load_causal_lm
 from .models_rm import CausalScalarRewardModel
 from .paths import data_dir, dpo_dir, eval_dir, ppo_dir, ppo_policy_path, rm_dir, sft_dir, ensure_dirs
 from .rm_temperature import apply_temperature_scalar, load_rm_temperature
@@ -61,7 +62,7 @@ def _model_paths(cfg: GlobalConfig) -> List[Tuple[str, Path]]:
         if label not in want:
             continue
         p = m[label]
-        if (p / "config.json").is_file():
+        if (p / "config.json").is_file() or is_peft_adapter(p):
             out.append((label, p))
         else:
             print(f"[eval_rollout] skip {label}: no checkpoint at {p}", flush=True)
@@ -241,10 +242,10 @@ def run_eval_rollout(cfg: GlobalConfig) -> Path:
     by_model: Dict[str, Dict[str, float]] = {}
 
     sft_ref: torch.nn.Module | None = None
-    if rc.compute_mean_kl and (sft_dir() / "model" / "config.json").is_file():
+    if rc.compute_mean_kl and ((sft_dir() / "model" / "config.json").is_file() or is_peft_adapter(sft_dir() / "model")):
         sft_p = sft_dir() / "model"
         print("eval_rollout: loading SFT as π_ref for KL(π || π_0)", flush=True)
-        sft_ref = AutoModelForCausalLM.from_pretrained(sft_p, torch_dtype=gdtype).to(gdev)
+        sft_ref = load_causal_lm(sft_p, torch_dtype=gdtype).to(gdev)
         sft_ref.eval()
 
     for model_label, pdir in pols:
@@ -252,7 +253,7 @@ def run_eval_rollout(cfg: GlobalConfig) -> Path:
         if pol_tok.pad_token is None:
             pol_tok.pad_token = pol_tok.eos_token
         print(f"eval_rollout: loading {model_label} from {pdir}", flush=True)
-        mdl = AutoModelForCausalLM.from_pretrained(pdir, torch_dtype=gdtype)
+        mdl = load_causal_lm(pdir, torch_dtype=gdtype)
         mdl = mdl.to(gdev)
         mdl.eval()
         r_acc: List[dict] = []

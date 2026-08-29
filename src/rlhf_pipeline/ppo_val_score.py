@@ -11,9 +11,10 @@ from typing import List
 
 import torch
 from datasets import load_from_disk
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoTokenizer
 
 from .config import GlobalConfig
+from .model_loading import load_causal_lm
 from .models_rm import CausalScalarRewardModel
 from .paths import data_dir, rm_dir
 from .rm_temperature import load_rm_temperature
@@ -50,7 +51,7 @@ def mean_r_phi_on_val_rollouts(
     else:
         device = torch.device("cpu")
         pdt = torch.float32
-    pol = AutoModelForCausalLM.from_pretrained(
+    pol = load_causal_lm(
         str(policy_dir),
         torch_dtype=pdt,
     ).to(device)

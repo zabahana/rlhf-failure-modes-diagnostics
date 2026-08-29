@@ -7,10 +7,11 @@ from pathlib import Path
 
 import torch
 from datasets import Dataset, load_from_disk
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoTokenizer
 
 from .config import GlobalConfig
 from .dpo_data import align_row_for_dpo
+from .model_loading import load_causal_lm
 from .paths import data_dir, dpo_dir, sft_dir, ensure_dirs
 
 try:
@@ -59,12 +60,12 @@ def run_dpo(cfg: GlobalConfig) -> Path:
     dtype = torch.float16 if use_half else torch.float32
     # With precompute_ref_log_probs, TRL keeps a single SFT-initialized model and bakes in ref logp.
     # If you disable that in config, a second (frozen) ref model is loaded.
-    pol = AutoModelForCausalLM.from_pretrained(sft_p, torch_dtype=dtype)
+    pol = load_causal_lm(sft_p, peft_is_trainable=True, torch_dtype=dtype)
     pol.gradient_checkpointing_enable()
     pol.config.use_cache = False
     ref_model: AutoModelForCausalLM | None = None
     if not cfg.dpo.precompute_ref_log_probs:
-        ref = AutoModelForCausalLM.from_pretrained(sft_p, torch_dtype=dtype)
+        ref = load_causal_lm(sft_p, torch_dtype=dtype)
         for p in ref.parameters():
             p.requires_grad = False
         ref.gradient_checkpointing_enable()

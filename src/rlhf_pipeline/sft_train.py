@@ -33,8 +33,13 @@ def _load_prompts_chosen() -> Dataset:
     return Dataset.from_list(rows)
 
 
-def _gpt2_lora_targets() -> list:
-    return ["c_attn", "c_fc", "c_proj"]
+def _lora_targets(base_model: str) -> list[str]:
+    model_name = base_model.lower()
+    if "gpt2" in model_name:
+        return ["c_attn", "c_fc", "c_proj"]
+    if any(name in model_name for name in ("qwen", "llama", "mistral", "mixtral")):
+        return ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+    return ["q_proj", "k_proj", "v_proj", "o_proj"]
 
 
 def run_sft(cfg: GlobalConfig) -> Path:
@@ -50,15 +55,15 @@ def run_sft(cfg: GlobalConfig) -> Path:
         torch_dtype=torch.float16 if cfg.sft.fp16 and torch.cuda.is_available() else torch.float32,
     )
     if cfg.model.use_lora:
-        tmods = _gpt2_lora_targets() if "gpt2" in cfg.model.base_model else ["q_proj", "v_proj", "k_proj", "o_proj"]
         pe = LoraConfig(
             r=cfg.model.lora_r,
             lora_alpha=cfg.model.lora_alpha,
             lora_dropout=cfg.model.lora_dropout,
             task_type=TaskType.CAUSAL_LM,
-            target_modules=tmods,
+            target_modules=_lora_targets(cfg.model.base_model),
         )
         model = get_peft_model(model, pe)
+        model.print_trainable_parameters()
 
     def tokenize(examples):
         # Pad to max_length so every row has the same token length; otherwise batches

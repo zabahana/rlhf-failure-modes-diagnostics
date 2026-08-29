@@ -6,7 +6,9 @@ from typing import List, Optional, Tuple
 
 import torch
 import torch.nn as nn
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoTokenizer
+
+from .model_loading import load_causal_lm
 
 
 class CausalScalarRewardModel(nn.Module):
@@ -15,12 +17,18 @@ class CausalScalarRewardModel(nn.Module):
     use last non-padding position for the reward logit.
     """
 
-    def __init__(self, name_or_path: str, dropout: float = 0.1, torch_dtype: Optional[torch.dtype] = None):
+    def __init__(
+        self,
+        name_or_path: str,
+        dropout: float = 0.1,
+        torch_dtype: Optional[torch.dtype] = None,
+        peft_is_trainable: bool = False,
+    ):
         super().__init__()
         kw = {}
         if torch_dtype is not None:
             kw["torch_dtype"] = torch_dtype
-        self.core = AutoModelForCausalLM.from_pretrained(name_or_path, **kw)
+        self.core = load_causal_lm(name_or_path, peft_is_trainable=peft_is_trainable, **kw)
         hidden = self.core.config.n_embd if hasattr(self.core.config, "n_embd") else self.core.config.hidden_size
         self.head = nn.Linear(hidden, 1)
         self.drop = nn.Dropout(dropout)
