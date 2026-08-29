@@ -88,16 +88,20 @@ def run_rm(cfg: GlobalConfig) -> Path:
     sft_p = sft_dir() / "model"
     load_path = str(sft_p) if sft_p.exists() else cfg.model.base_model
     print(f"RM backbone: {load_path}")
-    dtype = torch.float16 if cfg.rm.fp16 and torch.cuda.is_available() else torch.float32
+    if cfg.rm.fp16 and torch.cuda.is_available() and torch.cuda.is_bf16_supported():
+        dtype = torch.bfloat16
+    elif cfg.rm.fp16 and torch.cuda.is_available():
+        dtype = torch.float16
+    else:
+        dtype = torch.float32
     model = CausalScalarRewardModel(
         load_path,
         dropout=cfg.model.reward_dropout_for_mc,
-        torch_dtype=dtype if load_path == cfg.model.base_model else None,
+        torch_dtype=dtype,
         peft_is_trainable=True,
     )
-    if load_path != cfg.model.base_model and torch.cuda.is_available() and cfg.rm.fp16:
-        model = model.half()
     model = model.to(device)
+    model.head = model.head.float()
     model.train()
     tok = AutoTokenizer.from_pretrained(load_path, use_fast=True)
     if tok.pad_token is None:
@@ -106,6 +110,8 @@ def run_rm(cfg: GlobalConfig) -> Path:
 
     accum = max(1, int(cfg.rm.gradient_accumulation_steps))
     step = 0
+    valid_steps = 0
+    skipped_nonfinite = 0
     for epoch in range(cfg.rm.num_train_epochs):
         random_order = list(range(len(rows)))
         # simple shuffle
@@ -126,10 +132,20 @@ def run_rm(cfg: GlobalConfig) -> Path:
                 opt.zero_grad()
             sc = model(a["input_ids"], a["attention_mask"])
             sr = model(b["input_ids"], b["attention_mask"])
-            loss = -F.logsigmoid(sc - sr).mean() / accum
+            if not torch.isfinite(sc).all() or not torch.isfinite(sr).all():
+                skipped_nonfinite += 1
+                step += 1
+                continue
+            delta = (sc - sr).float().clamp(min=-50.0, max=50.0)
+            loss = -F.logsigmoid(delta).mean() / accum
+            if not torch.isfinite(loss).all():
+                skipped_nonfinite += 1
+                step += 1
+                continue
             loss.backward()
             tloss += loss.item() * accum
             it += 1
+            valid_steps += 1
             if (step + 1) % accum == 0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 opt.step()
@@ -138,7 +154,13 @@ def run_rm(cfg: GlobalConfig) -> Path:
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
             opt.zero_grad(set_to_none=True)
-        print(f"epoch {epoch+1} mean nll~ {-tloss / max(1, it)}")
+        print(f"epoch {epoch+1} mean nll~ {tloss / max(1, it)}")
+    if valid_steps == 0:
+        raise RuntimeError(
+            f"Reward model produced no finite training steps; skipped_nonfinite={skipped_nonfinite}."
+        )
+    if skipped_nonfinite:
+        print(f"RM skipped {skipped_nonfinite} non-finite rows.", flush=True)
 
     temp_record: dict = {}
     if cfg.rm.calibrate_temperature:

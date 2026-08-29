@@ -52,6 +52,7 @@ class CausalScalarRewardModel(nn.Module):
     ) -> torch.Tensor:
         last = self._last_hidden(input_ids, attention_mask)
         last = self.drop(last)
+        last = last.to(dtype=self.head.weight.dtype)
         return self.head(last).squeeze(-1)  # [B]
 
     @torch.inference_mode()
