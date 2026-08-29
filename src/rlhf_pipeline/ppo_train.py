@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -79,10 +80,34 @@ def _generate_for_ppo(
             return pol.generate(**enc, **greedy)
 
 
+def _resolve_device(raw: str, default: torch.device) -> torch.device:
+    value = raw.strip().lower()
+    if not value:
+        return default
+    if value == "cuda" and not torch.cuda.is_available():
+        return default
+    return torch.device(value)
+
+
+def _dtype_for_device(dev: torch.device) -> torch.dtype:
+    if dev.type == "cuda":
+        if torch.cuda.is_bf16_supported():
+            return torch.bfloat16
+        return torch.float16
+    if os.environ.get("RLHF_PPO_CPU_OFFLOAD_DTYPE", "bf16").strip().lower() == "bf16":
+        return torch.bfloat16
+    return torch.float32
+
+
 def run_ppo(cfg: GlobalConfig) -> Path:
     ensure_dirs()
     out = _ppo_run_root(cfg)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    ref_device = _resolve_device(os.environ.get("RLHF_PPO_REF_DEVICE", ""), device)
+    rm_device = _resolve_device(os.environ.get("RLHF_PPO_RM_DEVICE", ""), device)
+    policy_dtype = _dtype_for_device(device)
+    ref_dtype = _dtype_for_device(ref_device)
+    rm_dtype = _dtype_for_device(rm_device)
     sft_p = sft_dir() / "model"
     rmp = rm_dir() / "reward_model.pt"
     if not sft_p.exists() or not rmp.exists():
@@ -97,12 +122,12 @@ def run_ppo(cfg: GlobalConfig) -> Path:
     pol = load_causal_lm(
         sft_p,
         peft_is_trainable=True,
-        torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
+        torch_dtype=policy_dtype,
     ).to(device)
     ref = load_causal_lm(
         sft_p,
-        torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
-    ).to(device)
+        torch_dtype=ref_dtype,
+    ).to(ref_device)
     ref.eval()
     for p in ref.parameters():
         p.requires_grad = False
@@ -114,8 +139,9 @@ def run_ppo(cfg: GlobalConfig) -> Path:
     rm = CausalScalarRewardModel(
         meta["load_path"],
         dropout=cfg.model.reward_dropout_for_mc,
-    ).to(device)
-    ck = torch.load(rm_dir() / "reward_model.pt", map_location=device)
+        torch_dtype=rm_dtype,
+    ).to(rm_device)
+    ck = torch.load(rm_dir() / "reward_model.pt", map_location=rm_device)
     rm.load_state_dict(ck["state_dict"])
     rm_tok = AutoTokenizer.from_pretrained(rm_dir() / "tok", use_fast=True)
     if rm_tok.pad_token is None:
@@ -188,14 +214,14 @@ def run_ppo(cfg: GlobalConfig) -> Path:
             full = gen
             attn = (full != tok.pad_token_id).long()
             p_len = enc["input_ids"].shape[1]
-            lref = _seq_logp(ref, full, attn, p_len)
+            lref = _seq_logp(ref, full.to(ref_device), attn.to(ref_device), p_len).to(device)
             texts = [ptxt[0] + tok.decode(g[p_len:], skip_special_tokens=True) for g in full]
             with torch.no_grad():
-                s = rm.score_texts(rm_tok, texts, cfg.model.max_length, device) / t_rm
+                s = rm.score_texts(rm_tok, texts, cfg.model.max_length, rm_device).to(device) / t_rm
                 _, uu = rm.score_texts_with_dropout_std(
-                    rm_tok, texts, cfg.model.max_length, device, k=n_mc
+                    rm_tok, texts, cfg.model.max_length, rm_device, k=n_mc
                 )
-                uu = uu / t_rm
+                uu = uu.to(device) / t_rm
             s0 = float(s[0].item())
             u0 = float(uu[0].item())
             R = s - float(lam) * uu
