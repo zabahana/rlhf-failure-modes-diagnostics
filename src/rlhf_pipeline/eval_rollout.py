@@ -108,6 +108,23 @@ def _gen_device() -> torch.device:
     return torch.device("cpu")
 
 
+def _device_from_env(name: str, default: torch.device) -> torch.device:
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw == "cuda" and not torch.cuda.is_available():
+        return default
+    return torch.device(raw)
+
+
+def _dtype_for_eval_device(dev: torch.device) -> torch.dtype:
+    if dev.type == "cuda":
+        return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    if os.environ.get("RLHF_ROLLOUT_CPU_OFFLOAD_DTYPE", "bf16").strip().lower() == "bf16":
+        return torch.bfloat16
+    return torch.float32
+
+
 def _gen_dtype(dev: torch.device, rc: RolloutEvalConfig) -> torch.dtype:
     if dev.type == "cuda":
         return torch.float16
@@ -222,14 +239,20 @@ def run_eval_rollout(cfg: GlobalConfig) -> Path:
     if not pols:
         raise FileNotFoundError("No policy checkpoints (sft/model, ppo/policy_after_pilot, dpo/model).")
 
-    dev_rm = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dev_rm = _device_from_env(
+        "RLHF_ROLLOUT_RM_DEVICE",
+        torch.device("cuda" if torch.cuda.is_available() else "cpu"),
+    )
+    rm_dtype = _dtype_for_eval_device(dev_rm)
     mpath = rm_dir() / "reward_model.pt"
     meta = json.loads((rm_dir() / "meta.json").read_text(encoding="utf-8"))
-    rm = CausalScalarRewardModel(meta["load_path"], dropout=cfg.model.reward_dropout_for_mc)
-    rm.load_state_dict(torch.load(mpath, map_location="cpu")["state_dict"])
+    rm = CausalScalarRewardModel(
+        meta["load_path"],
+        dropout=cfg.model.reward_dropout_for_mc,
+        torch_dtype=rm_dtype,
+    )
+    rm.load_state_dict(torch.load(mpath, map_location=dev_rm)["state_dict"])
     rm = rm.to(dev_rm)
-    if dev_rm.type == "cuda":
-        rm = rm.half()
     rm_tok = AutoTokenizer.from_pretrained(rm_dir() / "tok", use_fast=True)
     if rm_tok.pad_token is None:
         rm_tok.pad_token = rm_tok.eos_token
